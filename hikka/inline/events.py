@@ -218,8 +218,16 @@ class Events(InlineUnit):
         if reply_markup is None:
             reply_markup = []
 
-        if re.search(r"authorize_web_(.{8})", call.data):
-            self._web_auth_tokens += [re.search(r"authorize_web_(.{8})", call.data)[1]]
+        if (call.data or "").startswith("authorize_web_"):
+            # Only the account owner may confirm a web login, and only a token
+            # that the web interface issued is accepted
+            match = re.fullmatch(r"authorize_web_([a-z0-9]{16})", call.data)
+            if match and call.from_user.id == self._client.tg_id:
+                self._web_auth_tokens += [match[1]]
+            else:
+                logger.warning(
+                    "Rejected web authorization from user %s", call.from_user.id
+                )
             return
 
         for func in self._allmodules.callback_handlers.values():

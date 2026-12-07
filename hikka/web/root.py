@@ -359,7 +359,7 @@ class Web:
 
         text = await request.text()
 
-        logger.debug("2FA code received for QR login: %s", text)
+        logger.debug("2FA password received for QR login")
 
         try:
             await self._pending_client._on_login(
@@ -474,7 +474,7 @@ class Web:
         if self._check_session(request):
             return web.Response(body=request.cookies.get("session", "unauthorized"))
 
-        token = utils.rand(8)
+        token = utils.rand(16)
 
         markup = InlineKeyboardMarkup(
             inline_keyboard=[
@@ -487,37 +487,54 @@ class Web:
             ]
         )
 
-        ips = request.headers.get("X-FORWARDED-FOR", None) or request.remote
+        # X-Forwarded-For is set by the client unless a proxy overwrites it:
+        # show it, but never let it decide the rate limit
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        ip_list = re.findall(
+            r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9a-fA-F:]*:[0-9a-fA-F:]+",
+            forwarded,
+        )[:5]
+        remote = request.remote or "unknown"
+        ips = ", ".join(dict.fromkeys(ip_list + [remote]))
         cities = []
 
-        for ip in re.findall(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", ips):
-            if ip not in self._ratelimit:
-                self._ratelimit[ip] = []
+        now = time.time()
+        for key in list(self._ratelimit):
+            self._ratelimit[key] = [x for x in self._ratelimit[key] if now - x < 3 * 60]
+            if not self._ratelimit[key]:
+                del self._ratelimit[key]
 
-            if (
-                len(
-                    list(
-                        filter(lambda x: time.time() - x < 3 * 60, self._ratelimit[ip])
-                    )
-                )
-                >= 3
-            ):
+        for key in {remote, *ip_list}:
+            if len(self._ratelimit.get(key, [])) >= 3:
                 return web.Response(status=429)
 
-            self._ratelimit[ip] = list(
-                filter(lambda x: time.time() - x < 3 * 60, self._ratelimit[ip])
-            )
+        for key in {remote, *ip_list}:
+            self._ratelimit.setdefault(key, []).append(now)
 
-            self._ratelimit[ip] += [time.time()]
+        for ip in ip_list or [remote]:
             try:
                 res = (
                     await utils.run_sync(
                         requests.get,
                         f"https://freegeoip.app/json/{ip}",
+                        timeout=5,
                     )
                 ).json()
                 cities += [
-                    f"<i>{utils.get_lang_flag(res['country_code'])} {res['country_name']} {res['region_name']} {res['city']} {res['zip_code']}</i>"
+                    "<i>{} {}</i>".format(
+                        utils.get_lang_flag(str(res["country_code"])),
+                        utils.escape_html(
+                            " ".join(
+                                str(res[key])
+                                for key in (
+                                    "country_name",
+                                    "region_name",
+                                    "city",
+                                    "zip_code",
+                                )
+                            )
+                        ),
+                    )
                 ]
             except Exception:
                 pass
@@ -537,7 +554,8 @@ class Web:
                     user[1].tg_id,
                     (
                         "🌘🔐 <b>Click button below to confirm web application"
-                        f" ops</b>\n\n<b>Client IP</b>: {ips}\n{cities}\n<i>If you did"
+                        " ops</b>\n\n<b>Client IP</b>:"
+                        f" {utils.escape_html(ips)}\n{cities}\n<i>If you did"
                         " not request any codes, simply ignore this message</i>\n\n⚠️"
                         " <b>Warning!</b> If you did not make any actions in the web"
                         " interface, <b>do not click the button below</b>, as it might"
