@@ -380,8 +380,9 @@ class MessageEditor:
         if len(text) > 3800:
             text = parsed.to_text(max_rows=15)
 
-        await self.client.send_message(
-            utils.get_chat_id(self.message[0] if isinstance(self.message, list) else self.message),
+        message = self.message[0] if isinstance(self.message, list) else self.message
+        await message.client.send_message(
+            message.peer_id,
             f"📊 <b>{utils.escape_html(self.strings('rich_table'))}</b>\n"
             f"<pre>{utils.escape_html(text[:3900])}</pre>",
             reply_to=getattr(self.request_message, "id", None),

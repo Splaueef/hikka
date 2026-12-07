@@ -1,6 +1,6 @@
 """Telegram Rich Messages: HTML builders, table detection and MTProto delivery.
 
-Rich messages (Bot API 10.1+, MTProto layer 227) render real headings, tables,
+Rich messages (Bot API 10.1+, MTProto layer 227+) render real headings, tables,
 lists, collapsible blocks and code blocks. A user account sends them through
 ``messages.sendMessage`` / ``messages.editMessage`` with ``rich_message``.
 

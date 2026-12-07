@@ -7,7 +7,7 @@
 import asyncio
 import logging
 import os
-import random
+import secrets
 from threading import Thread
 
 from werkzeug import Request, Response
@@ -38,7 +38,8 @@ class WebDebugger:
     def __init__(self):
         self._url = None
         self.exceptions = {}
-        self.pin = str(random.randint(100000, 999999))
+        # The PIN guards an interactive Python console: it must be unguessable
+        self.pin = str(100000 + secrets.randbelow(900000))
         self.port = main.gen_port("werkzeug_port", True)
         main.save_config_key("werkzeug_port", self.port)
         self._proxypasser = proxypass.ProxyPasser(self._url_changed)
@@ -100,6 +101,9 @@ class WebDebugger:
 
     def feed(self, exc_type, exc_value, exc_traceback) -> str:
         logger.debug("Feeding exception %s to werkzeug debugger", exc_type)
-        id_ = utils.rand(8)
+        id_ = utils.rand(16)
+        # Tracebacks keep their frames alive: remember only the latest ones
+        while len(self.exceptions) >= 50:
+            self.exceptions.pop(next(iter(self.exceptions)))
         self.exceptions[id_] = exc_type(exc_value).with_traceback(exc_traceback)
         return self.url.strip("/") + f"?ex_id={id_}"

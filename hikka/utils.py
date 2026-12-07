@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import random
+import secrets
 import re
 import shlex
 import signal
@@ -663,6 +664,7 @@ async def set_avatar(
             await run_sync(
                 requests.get,
                 avatar,
+                timeout=30,
             )
         ).content
     elif isinstance(avatar, bytes):
@@ -1077,8 +1079,9 @@ def rand(size: int, /) -> str:
     :param size: Length of string
     :return: Random string
     """
+    # Used for web sessions, auth tokens and callback ids: must be unpredictable
     return "".join(
-        [random.choice("abcdefghijklmnopqrstuvwxyz1234567890") for _ in range(size)]
+        secrets.choice("abcdefghijklmnopqrstuvwxyz1234567890") for _ in range(size)
     )
 
 

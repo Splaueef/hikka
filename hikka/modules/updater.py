@@ -814,7 +814,11 @@ class UpdaterMod(loader.Module):
     ):
         # We don't really care about asyncio at this point, as we are shutting down
         if hard:
-            os.system(f"cd {utils.get_base_dir()} && cd .. && git reset --hard HEAD")
+            subprocess.run(
+                ["git", "reset", "--hard", "HEAD"],
+                cwd=os.path.dirname(os.path.abspath(utils.get_base_dir())),
+                check=False,
+            )
 
         try:
             if "LAVHOST" in os.environ:
