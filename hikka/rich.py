@@ -23,6 +23,7 @@ import logging
 import re
 import time
 import typing
+import unicodedata
 
 from telethon.errors import FloodWaitError, MessageNotModifiedError, RPCError
 from telethon.tl import functions, types
@@ -50,6 +51,14 @@ _SEPARATOR_RE = re.compile(r"^[\s|│┃+:=\-─━┼╋├┤┬┴┌┐└�
 _PIPE_SPLIT_RE = re.compile(r"\s*[|│┃║]\s*")
 _RULE_RE = re.compile(r"^[\s\-=─━+]*[-=─━][\s\-=─━+]*$")
 _HEADER_WORD_RE = re.compile(r"^[\w%/.#()-]{1,24}$")
+_KV_RE = re.compile(
+    r"^\s*(?:(?P<icon>[^\w\s]{1,3})\s+)?"
+    r"(?P<key>[^\W\d_][\w .()/%'#-]{0,31}?)\s*:\s+(?P<value>\S.*?)\s*$"
+)
+_TIMESTAMP_RE = re.compile(
+    r"^\[?(?:\d{4}-\d\d-\d\d|\d\d:\d\d:\d\d|[A-Z][a-z]{2} [ \d]\d \d\d:\d\d)"
+)
+_PLACEHOLDERS = {"-", "—", "–", "n/a", "N/A", "none", "None", "null", "?"}
 _TOTAL_RE = re.compile(r"^(?:total|итого|всього|разом)\s+\d+", re.I)
 
 
@@ -99,6 +108,10 @@ def details(summary: str, body: str, *, is_open: bool = False, raw: bool = False
     return f"<details{' open' if is_open else ''}><summary>{summary}</summary>{body}</details>"
 
 
+def _section_row(text: str, columns: int) -> str:
+    return "<tr>" + _cell("td", f"<b>{text}</b>", "left", columns) + "</tr>"
+
+
 def _cell(tag: str, text: str, align: typing.Optional[str], colspan: int = 1) -> str:
     attrs = ""
     if align in {"left", "center", "right"}:
@@ -123,10 +136,25 @@ def guess_alignment(rows: typing.Sequence[typing.Sequence[str]], header: bool) -
     columns = max((len(row) for row in rows), default=0)
     result = []
     for index in range(columns):
-        values = [row[index] for row in body if index < len(row) and row[index]]
+        values = [
+            row[index]
+            for row in body
+            if index < len(row) and row[index] and row[index] not in _PLACEHOLDERS
+        ]
         numeric = sum(looks_numeric(value) for value in values)
-        result.append("right" if values and numeric / len(values) >= 0.8 else "left")
+        if values and all(len(value) <= 3 and not any(char.isalnum() for char in value) for value in values):
+            result.append("center")  # status icons
+        else:
+            result.append("right" if values and numeric / len(values) >= 0.8 else "left")
     return result
+
+
+class Section(str):
+    """A row that names a group of the following rows (``⚙ systemd``)."""
+
+
+def _is_section(row: typing.Sequence[typing.Any]) -> bool:
+    return len(row) == 1 and isinstance(row[0], Section)
 
 
 def table(
@@ -140,6 +168,7 @@ def table(
     compact: bool = True,
     max_rows: typing.Optional[int] = None,
     raw_cells: bool = False,
+    key_column: typing.Optional[int] = None,
 ) -> str:
     """
     Build a rich ``<table>``.
@@ -149,16 +178,27 @@ def table(
     :param caption: Plain-text caption shown under the table
     :param max_rows: Keep at most this many body rows
     :param raw_cells: Cells already contain inline rich HTML
+    :param key_column: Column shown as row headers (keys of key/value rows)
+
+    A row made of one :class:`Section` spans the whole table as a group title.
     """
-    rows = [[cell if raw_cells else escape(clip(cell)) for cell in row] for row in rows]
-    rows = [row[:MAX_COLUMNS] for row in rows if row]
+    rows = [
+        [Section(escape(clip(row[0])))]
+        if _is_section(row)
+        else [cell if raw_cells else escape(clip(cell)) for cell in row]
+        for row in rows
+        if row
+    ]
+    rows = [row if _is_section(row) else row[:MAX_COLUMNS] for row in rows]
     if not rows:
         return ""
 
-    columns = max(len(row) for row in rows)
-    rows = [row + [""] * (columns - len(row)) for row in rows]
+    columns = max(len(row) for row in rows if not _is_section(row)) if any(
+        not _is_section(row) for row in rows
+    ) else 1
+    rows = [row if _is_section(row) else row + [""] * (columns - len(row)) for row in rows]
     if align is None:
-        align = guess_alignment(rows, header)
+        align = guess_alignment([row for row in rows if not _is_section(row)], header)
 
     head, body = (rows[:1], rows[1:]) if header else ([], rows)
     if max_rows is not None and len(body) > max_rows:
@@ -185,9 +225,20 @@ def table(
         )
 
     for row in body:
+        if _is_section(row):
+            parts.append(_section_row(row[0], columns))
+            continue
+
         parts.append(
             "<tr>"
-            + "".join(_cell("td", cell, align[i] if i < len(align) else None) for i, cell in enumerate(row))
+            + "".join(
+                _cell(
+                    "th" if i == key_column else "td",
+                    cell,
+                    "left" if i == key_column else align[i] if i < len(align) else None,
+                )
+                for i, cell in enumerate(row)
+            )
             + "</tr>"
         )
 
@@ -225,10 +276,11 @@ class ParsedTable:
     header: bool = True
     align: typing.Optional[typing.List[str]] = None
     source: str = "columns"
+    key_column: typing.Optional[int] = None
 
     @property
     def columns(self) -> int:
-        return max((len(row) for row in self.rows), default=0)
+        return max((len(row) for row in self.rows if not _is_section(row)), default=0)
 
     @property
     def body_rows(self) -> int:
@@ -236,6 +288,7 @@ class ParsedTable:
 
     def to_html(self, **kwargs) -> str:
         kwargs.setdefault("align", self.align)
+        kwargs.setdefault("key_column", self.key_column)
         return table(self.rows, header=self.header, **kwargs)
 
     def to_text(self, max_rows: typing.Optional[int] = None) -> str:
@@ -244,16 +297,23 @@ class ParsedTable:
         if max_rows is not None:
             rows = rows[: max_rows + (1 if self.header else 0)]
 
+        sections = {index for index, row in enumerate(rows) if _is_section(row)}
         rows = [[clip(cell, 64) for cell in row] for row in rows]
-        columns = max((len(row) for row in rows), default=0)
-        rows = [row + [""] * (columns - len(row)) for row in rows]
-        widths = [max(len(row[i]) for row in rows) for i in range(columns)]
-        align = self.align or guess_alignment(rows, self.header)
+        columns = max((len(row) for i, row in enumerate(rows) if i not in sections), default=1)
+        rows = [row if i in sections else row + [""] * (columns - len(row)) for i, row in enumerate(rows)]
+        grid = [row for i, row in enumerate(rows) if i not in sections]
+        widths = [max(display_width(row[i]) for row in grid) for i in range(columns)]
+        align = self.align or guess_alignment(grid, self.header)
+
+        def pad(cell, width, right):
+            fill = " " * max(width - display_width(cell), 0)
+            return fill + cell if right else cell + fill
 
         def line(row):
+            if len(row) == 1 and columns > 1:
+                return row[0]
             return " │ ".join(
-                cell.rjust(widths[i]) if align[i] == "right" else cell.ljust(widths[i])
-                for i, cell in enumerate(row)
+                pad(cell, widths[i], align[i] == "right") for i, cell in enumerate(row)
             ).rstrip()
 
         out = []
@@ -262,6 +322,39 @@ class ParsedTable:
             if index == 0 and self.header:
                 out.append("─┼─".join("─" * width for width in widths))
         return "\n".join(out)
+
+
+def _char_width(char: str) -> int:
+    if unicodedata.combining(char) or char in "\u200b\u200c\u200d\ufe0e\ufe0f":
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in "WF" else 1
+
+
+def display_width(text: str) -> int:
+    """Columns ``text`` takes in a terminal (wide emoji and CJK count twice)."""
+    return sum(_char_width(char) for char in text)
+
+
+# Where a program put its columns depends on how it measured text: printf in
+# bash pads by bytes, Python and most tools by characters, a few by display
+# width. Lines are laid out on a grid of cells in each measure; a filler cell
+# marks the extra width of a character.
+_FILL = "\x00"
+
+
+def _layout(line: str, measure: str) -> typing.List[str]:
+    if measure == "chars":
+        return list(line)
+
+    cells: typing.List[str] = []
+    for char in line:
+        width = len(char.encode("utf-8")) if measure == "bytes" else _char_width(char)
+        if width == 0 and cells:
+            cells[-1] += char
+            continue
+        cells.append(char)
+        cells.extend(_FILL * max(width - 1, 0))
+    return cells
 
 
 def _normalize(text: str) -> typing.List[str]:
@@ -373,20 +466,63 @@ def _parse_delimited(lines: typing.List[str], delimiter: str) -> typing.Optional
 
 
 def _parse_columns(lines: typing.List[str], *, strict: bool) -> typing.Optional[ParsedTable]:
-    """Split space-aligned output (ps, df, docker ps, ls -l, ...) into columns."""
+    """
+    Split space-aligned output (ps, df, docker ps, ls -l, scripts with printf)
+    into columns. Short lines between the rows (``⚙ systemd``) become section
+    rows of the table.
+    """
     lines = [line.expandtabs(8) for line in lines]
-    # ``---- -----`` under the header (pip list, mysql, ...)
+    # ``---- -----`` under the header (pip list, mysql, printf tables, ...)
     ruled = len(lines) > 2 and bool(_RULE_RE.match(lines[1]))
     lines = [line for index, line in enumerate(lines) if index == 0 or not _RULE_RE.match(line)]
     if len(lines) < 2:
         return None
 
-    width = max(len(line) for line in lines)
+    sections = {}
+    if len(lines[0].split()) >= 3:
+        for index in range(1, len(lines)):
+            words = lines[index].split()
+            if len(words) <= 2 and len(lines[index].strip()) <= 40:
+                sections[index] = lines[index].strip()
+
+    grid_lines = [line for index, line in enumerate(lines) if index not in sections]
+    if len(grid_lines) < 2 or (strict and len(sections) >= len(grid_lines) - 1):
+        return None
+
+    best = None
+    for measure in ("chars", "bytes", "width"):
+        parsed = _columns_by(grid_lines, strict=strict, ruled=ruled, measure=measure)
+        if parsed and (best is None or parsed.columns > best.columns):
+            best = parsed
+
+    if best is None:
+        return None
+
+    if sections:
+        rows = list(best.rows)
+        grid_rows = iter(rows)
+        merged = []
+        for index in range(len(lines)):
+            merged.append([Section(sections[index])] if index in sections else next(grid_rows))
+        best.rows = merged
+
+    return best
+
+
+def _columns_by(
+    lines: typing.List[str],
+    *,
+    strict: bool,
+    ruled: bool,
+    measure: str,
+) -> typing.Optional[ParsedTable]:
+    grid = [_layout(line, measure) for line in lines]
+    width = max(len(cells) for cells in grid)
     if width > 400:
         return None
 
-    padded = [line.ljust(width) for line in lines]
-    gutter = [all(line[i] == " " for line in padded) for i in range(width)]
+    padded = [cells + [" "] * (width - len(cells)) for cells in grid]
+    gutter = [all(cells[i] == " " for cells in padded) for i in range(width)]
 
     spans, start = [], None
     for i, is_gap in enumerate(gutter + [True]):
@@ -400,7 +536,10 @@ def _parse_columns(lines: typing.List[str], *, strict: bool) -> typing.Optional[
         return None
 
     def cells(span_list):
-        return [[line[a:b].strip() for a, b in span_list] for line in padded]
+        return [
+            ["".join(line[a:b]).replace(_FILL, "").strip() for a, b in span_list]
+            for line in padded
+        ]
 
     def merge(index):
         spans[index - 1][1] = spans[index][1]
@@ -443,8 +582,40 @@ def _parse_columns(lines: typing.List[str], *, strict: bool) -> typing.Optional[
                 return None
         elif not (full_grid and len(spans) >= 3 and len(rows) >= 3):
             return None
+        elif not has_header and all(_TIMESTAMP_RE.match(row[0]) for row in rows):
+            # Log lines: their messages only look aligned by chance
+            return None
+        elif not has_header and sum(
+            len({row[index] for row in rows}) == 1 for index in range(len(spans))
+        ) > len(spans) / 2:
+            # The same sentence repeated is not a table
+            return None
 
     return ParsedTable(rows, header=has_header, source="columns")
+
+
+def _parse_key_values(lines: typing.List[str]) -> typing.Optional[ParsedTable]:
+    """``[icon] Key: value`` lines (systemctl status, lscpu, status scripts)."""
+    matches = [_KV_RE.match(line) for line in lines if line.strip()]
+    if len(matches) < 3 or not all(matches):
+        return None
+
+    keys = [match["key"].strip() for match in matches]
+    if any(len(key.split()) > 4 for key in keys) or len(set(keys)) < 0.8 * len(keys):
+        return None
+
+    icons = any(match["icon"] for match in matches)
+    rows = [
+        ([match["icon"] or ""] if icons else []) + [match["key"].strip(), match["value"]]
+        for match in matches
+    ]
+    return ParsedTable(
+        rows,
+        header=False,
+        align=["center", "left", "left"] if icons else ["left", "left"],
+        source="pairs",
+        key_column=1 if icons else 0,
+    )
 
 
 def _parse_whitespace(lines: typing.List[str]) -> typing.Optional[ParsedTable]:
@@ -568,9 +739,178 @@ def parse_table(
     return _parse_whitespace(lines)
 
 
+@dataclasses.dataclass
+class Segment:
+    """A piece of command output: ``text``, ``table`` or ``divider``."""
+
+    kind: str
+    text: str = ""
+    table: typing.Optional[ParsedTable] = None
+
+
+def _parse_block(lines: typing.List[str], *, force: bool) -> typing.Optional[ParsedTable]:
+    """Table from a block of lines without blank lines."""
+    if len(lines) < 2:
+        return None
+
+    parsed = _parse_pipes(lines)
+    if parsed:
+        return parsed
+
+    if all("\t" in line for line in lines):
+        parsed = _parse_delimited(lines, "\t")
+        if parsed:
+            return parsed
+
+    return _parse_columns(lines, strict=not force)
+
+
+def _is_divider(line: str) -> bool:
+    """``━━━━━━━━`` or ``========``: one drawing character repeated."""
+    stripped = line.strip()
+    return len(stripped) >= 8 and len(set(stripped)) == 1 and stripped[0] in "━─═—_=~*#-"
+
+
+def _same_table(first: ParsedTable, second: ParsedTable) -> bool:
+    return (
+        first.columns == second.columns
+        and first.header == second.header
+        and (not first.header or first.rows[0] == second.rows[0])
+    )
+
+
+def split_output(
+    text: str,
+    *,
+    force: bool = False,
+    max_lines: int = 2000,
+) -> typing.List[Segment]:
+    """
+    Split command output into text, tables and dividers.
+
+    Finds tables anywhere in the output: column tables, also when blank lines
+    or group titles (``⚙ systemd``) split them, ``[icon] Key: value`` blocks,
+    Markdown, box and TSV tables. Lines of ``━━━━`` become dividers.
+
+    With ``force``, output without any table found is parsed as a whole with
+    :func:`parse_table` (JSON, CSV, whitespace, ...).
+    """
+    lines = _normalize(text)
+    if not lines:
+        return []
+
+    if len(lines) > max_lines:
+        return [Segment("text", "\n".join(lines))]
+
+    segments: typing.List[Segment] = []
+
+    def add_text(chunk: typing.List[str]):
+        while chunk and not chunk[0].strip():
+            chunk = chunk[1:]
+        while chunk and not chunk[-1].strip():
+            chunk = chunk[:-1]
+        if not chunk:
+            return
+        if segments and segments[-1].kind == "text":
+            segments[-1].text += "\n\n" + "\n".join(chunk)
+        else:
+            segments.append(Segment("text", "\n".join(chunk)))
+
+    def add_tables(chunk: typing.List[str]):
+        """Column tables in a stretch of lines; blank lines split paragraphs."""
+        paragraphs, current = [], []
+        for line in chunk:
+            if line.strip():
+                current.append(line)
+            elif current:
+                paragraphs.append(current)
+                current = []
+        if current:
+            paragraphs.append(current)
+
+        index = 0
+        while index < len(paragraphs):
+            block = paragraphs[index]
+            prefix = []
+            if _TOTAL_RE.match(block[0]):
+                prefix, block = block[:1], block[1:]
+
+            parsed = _parse_block(block, force=False)
+            if not parsed:
+                add_text(paragraphs[index])
+                index += 1
+                continue
+
+            add_text(prefix)
+            following = index + 1
+            # The next paragraphs may continue the table (``🐳 docker`` + rows)
+            while following < len(paragraphs):
+                candidate = _parse_block(block + paragraphs[following], force=False)
+                if not candidate or not _same_table(parsed, candidate):
+                    break
+                block += paragraphs[following]
+                parsed = candidate
+                following += 1
+
+            segments.append(Segment("table", "\n".join(block), parsed))
+            index = following
+
+    # Dividers and key/value runs first: they cut the output into stretches
+    pending: typing.List[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if _is_divider(line):
+            add_tables(pending)
+            pending = []
+            segments.append(Segment("divider"))
+            index += 1
+            continue
+
+        if _KV_RE.match(line):
+            end, last_match = index, index
+            while end < len(lines) and (_KV_RE.match(lines[end]) or not lines[end].strip()):
+                if lines[end].strip():
+                    last_match = end
+                end += 1
+            parsed = _parse_key_values(lines[index : last_match + 1])
+            if parsed:
+                add_tables(pending)
+                pending = []
+                segments.append(Segment("table", "\n".join(lines[index : last_match + 1]), parsed))
+                index = last_match + 1
+                continue
+
+        pending.append(line)
+        index += 1
+
+    add_tables(pending)
+
+    if force and not any(segment.kind == "table" for segment in segments):
+        parsed = parse_table(text, force=True)
+        if parsed:
+            return [Segment("table", text, parsed)]
+
+    return segments
+
+
 # ---------------------------------------------------------------------------
 # Document builder with limits
 # ---------------------------------------------------------------------------
+
+
+def _text_blocks(text: str) -> typing.List[typing.Tuple[str, int]]:
+    """Short plain lines as paragraphs, anything else (logs, indented, long) as code."""
+    lines = [line for line in text.split("\n") if line.strip()]
+    if (
+        lines
+        and len(lines) <= 6
+        and all(len(line) <= 200 for line in lines)
+        and not any(line[:1].isspace() or _TIMESTAMP_RE.match(line) for line in lines)
+    ):
+        return [(paragraph(line.strip()), 1) for line in lines]
+
+    return [(pre(text), 1)]
 
 
 class Document:
@@ -647,6 +987,72 @@ class Document:
                 tail = tail[newline + 1 :]
 
         self.add(pre(tail, language))
+        return cut
+
+    def add_segments(
+        self,
+        segments: typing.Sequence[Segment],
+        *,
+        reserve: int = 0,
+        caption_cut: typing.Optional[str] = None,
+    ) -> bool:
+        """
+        Add command output split by :func:`split_output`. Returns True if
+        something did not fit and was cut.
+        """
+        cut = False
+        segments = list(segments)
+
+        def is_heading(index):
+            segment = segments[index]
+            if segment.kind != "text" or "\n" in segment.text or len(segment.text) > 80:
+                return False
+            following = segments[index + 1] if index + 1 < len(segments) else None
+            return following is not None and following.kind in {"table", "divider"}
+
+        headings = {index for index in range(len(segments)) if is_heading(index)}
+        last = None
+        for index, segment in enumerate(segments):
+            if segment.kind == "divider":
+                following = index + 1
+                if (
+                    last in {None, "divider", "heading"}
+                    or following >= len(segments)
+                    or following in headings
+                    or segments[following].kind == "divider"
+                ):
+                    continue
+                if not self.add("<hr>"):
+                    return True
+                last = "divider"
+                continue
+
+            if index in headings:
+                if not self.add(heading(segment.text, 4)):
+                    return True
+                last = "heading"
+                continue
+
+            if segment.kind == "table":
+                added, shown = self.add_table(
+                    segment.table,
+                    reserve=reserve,
+                    caption_cut=caption_cut,
+                )
+                if added:
+                    cut = cut or shown < segment.table.body_rows
+                    last = "table"
+                    continue
+
+            for html, blocks in _text_blocks(segment.text):
+                if html.startswith("<pre") and not self.fits(html, blocks):
+                    cut = self.add_pre_tail(segment.text, reserve=reserve) or cut
+                    return True
+                if not self.fits(html, blocks) or self.remaining - len(html) < reserve:
+                    return True
+                self.add(html, blocks)
+            last = "text"
+
         return cut
 
     def html(self) -> str:

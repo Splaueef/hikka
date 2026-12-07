@@ -33,6 +33,50 @@ NameError: name foo is not defined
 """
 
 
+def _printf(widths, *cells):
+    """Pad like bash printf, which counts bytes, not characters."""
+    out = []
+    for width, cell in zip(widths, cells):
+        out.append(cell + " " * max(width - len(cell.encode()), 0))
+    return " ".join(out) + "\n"
+
+
+_W = (3, 14, 11, 15, 9, 8, 9, 7)
+STATUS_SCRIPT = (
+    "🤖 BOT STATUS\n\n"
+    + _printf(_W, "", "BOT", "STATUS", "AUTOSTART", "PID", "RAM", "UPTIME", "RESTART")
+    + _printf(_W, "---", "-" * 14, "-" * 11, "-" * 15, "-" * 9, "-" * 8, "-" * 9, "-" * 7)
+    + "⚙ systemd\n"
+    + _printf(_W, "✅", "userbot", "active", "enabled", "1234", "3.3G", "31d 1h", "24")
+    + _printf(_W, "❌", "guard", "failed", "disabled", "-", "-", "-", "3")
+    + "\n🐳 docker\n"
+    + _printf(_W, "✅", "stickers", "running", "unless-stopped", "3456", "80.5MiB", "5h 2m", "0")
+    + _printf(_W, "❓", "words", "not-found", "-", "-", "-", "-", "-")
+    + "\n⚠ Running 2/4\n\nDetails: botstatus <name>\n"
+)
+
+LINE = "━" * 40
+DETAIL_SCRIPT = "\n".join(
+    [
+        LINE,
+        "🤖 userbot (systemd)",
+        LINE,
+        "✅ Статус:      active (running)",
+        "⚙ Автозапуск:  enabled",
+        "",
+        "🔢 PID:         1234",
+        "💾 RAM:         3.3G",
+        "📂 Директорія: /srv/userbot",
+        "",
+        "📜 Last 2 log lines:",
+        LINE,
+        "2026-12-07T10:00:01+0200 host python3[1234]: INFO started",
+        "2026-12-07T10:00:05+0200 host python3[1234]: INFO ok",
+        LINE,
+    ]
+)
+
+
 class TableDetectionTest(unittest.TestCase):
     def test_space_aligned_output_with_header(self):
         parsed = rich.parse_table(DF)
@@ -85,6 +129,63 @@ class TableDetectionTest(unittest.TestCase):
         line = " ".join(f"c{i}" for i in range(30))
         parsed = rich.parse_table(f"{line}\n{line}", force=True)
         self.assertEqual(parsed.columns, rich.MAX_COLUMNS)
+
+
+class SegmentTest(unittest.TestCase):
+    def test_printf_table_padded_by_bytes_with_groups(self):
+        segments = rich.split_output(STATUS_SCRIPT)
+        self.assertEqual([segment.kind for segment in segments], ["text", "table", "text"])
+        parsed = segments[1].table
+        self.assertTrue(parsed.header)
+        self.assertEqual(parsed.rows[0], ["", "BOT", "STATUS", "AUTOSTART", "PID", "RAM", "UPTIME", "RESTART"])
+        self.assertEqual(parsed.rows[1], [rich.Section("⚙ systemd")])
+        self.assertIsInstance(parsed.rows[1][0], rich.Section)
+        self.assertEqual(parsed.rows[2], ["✅", "userbot", "active", "enabled", "1234", "3.3G", "31d 1h", "24"])
+        self.assertEqual(parsed.rows[4], [rich.Section("🐳 docker")])
+        self.assertEqual(parsed.rows[6][:3], ["❓", "words", "not-found"])
+
+        html = parsed.to_html()
+        self.assertIn('<td align="left" colspan="8"><b>🐳 docker</b></td>', html)
+        self.assertIn('<td align="center">✅</td>', html)
+        self.assertIn('<td align="right">1234</td>', html)
+
+    def test_key_value_blocks_dividers_and_logs(self):
+        segments = rich.split_output(DETAIL_SCRIPT)
+        kinds = [segment.kind for segment in segments]
+        self.assertEqual(kinds, ["divider", "text", "divider", "table", "text", "divider", "text", "divider"])
+        pairs = segments[3].table
+        self.assertEqual(pairs.key_column, 1)
+        self.assertEqual(pairs.rows[0], ["✅", "Статус", "active (running)"])
+        self.assertEqual(pairs.rows[-1], ["📂", "Директорія", "/srv/userbot"])
+        self.assertIn('<th align="left">Директорія</th>', pairs.to_html())
+        self.assertIn("INFO started", segments[6].text)
+
+    def test_document_renders_headings_and_drops_extra_dividers(self):
+        doc = rich.Document()
+        self.assertFalse(doc.add_segments(rich.split_output(DETAIL_SCRIPT)))
+        html = doc.html()
+        self.assertTrue(html.startswith("<h4>🤖 userbot (systemd)</h4><table"))
+        self.assertIn("<h4>📜 Last 2 log lines:</h4><pre>2026-12-07T10:00:01", html)
+        self.assertNotIn("<hr>", html)
+
+        doc = rich.Document()
+        doc.add_segments(rich.split_output(STATUS_SCRIPT))
+        self.assertTrue(doc.html().startswith("<h4>🤖 BOT STATUS</h4><table"))
+        self.assertIn("<p>⚠ Running 2/4</p><p>Details: botstatus &lt;name&gt;</p>", doc.html())
+
+    def test_plain_lists_stay_text(self):
+        text = "🔄 Restarting all bots...\n\n✅ userbot\n❌ guard\n\n⚠ Failed: guard"
+        self.assertEqual([segment.kind for segment in rich.split_output(text)], ["text"])
+
+    def test_repeated_keys_are_not_a_table(self):
+        text = "\n".join(f"Requirement already satisfied: pkg{i} in /usr/lib" for i in range(5))
+        self.assertEqual([segment.kind for segment in rich.split_output(text)], ["text"])
+
+    def test_monospace_fallback_keeps_sections(self):
+        parsed = rich.split_output(STATUS_SCRIPT)[1].table
+        text = parsed.to_text()
+        self.assertIn("\n⚙ systemd\n", text)
+        self.assertIn("✅ │ userbot", text)
 
 
 class HtmlTest(unittest.TestCase):
