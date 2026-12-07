@@ -40,7 +40,7 @@ from pathlib import Path
 
 import telethon
 
-from .. import loader, utils
+from .. import loader, rich, utils
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,8 @@ def format_output_page(title: str, body: str, page: int, total: int) -> str:
 
 
 def hash_msg(message):
+    if isinstance(message, list):
+        message = message[0]
     return f"{str(utils.get_chat_id(message))}/{str(message.id)}"
 
 
@@ -192,6 +194,14 @@ class MessageEditor:
         self.strings = strings
         self.request_message = request_message
         self.cwd = cwd
+        self.started = time.monotonic()
+        self.finished = None
+        self.table_mode = "auto" if config.get("RICH_TABLES", True) else "off"
+
+    @property
+    def client(self):
+        message = self.message[0] if isinstance(self.message, list) else self.message
+        return message.client
 
     async def update_stdout(self, stdout):
         self.stdout = stdout
@@ -243,8 +253,140 @@ class MessageEditor:
         if cwd:
             self.cwd = cwd
         self.state = 4
+        self.finished = time.monotonic()
+        if await self._send_rich_result():
+            return
+
         await self.redraw()
+        await self._send_text_table()
         await self.send_full_output()
+
+    @staticmethod
+    def _format_duration(seconds: float) -> str:
+        if seconds < 60:
+            return f"{seconds:.1f} s"
+
+        minutes, seconds = divmod(int(seconds), 60)
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours}h {minutes:02d}m {seconds:02d}s" if hours else f"{minutes}m {seconds:02d}s"
+
+    def _output_table(self, output: str) -> typing.Optional[rich.ParsedTable]:
+        if self.table_mode == "off" or not output.strip():
+            return None
+
+        try:
+            return rich.parse_table(output, force=self.table_mode == "force")
+        except Exception:
+            logger.debug("Could not parse terminal output as a table", exc_info=True)
+            return None
+
+    def _rich_document(self) -> typing.Tuple[str, bool]:
+        """Final result as a rich message. Returns (html, output was cut)."""
+        doc = rich.Document()
+        command = self._redact(self.command)
+        if self.rc == 0:
+            status = f"✅ <code>{self.rc}</code>"
+        elif self.rc is None:
+            status = "⏳"
+        else:
+            status = f"🚫 <code>{rich.escape(self.rc)}</code>"
+
+        pairs = [
+            (self.strings("rich_command"), f"<code>{rich.escape(rich.clip(command, 1000))}</code>"),
+        ]
+        if self.cwd:
+            pairs.append((self.strings("rich_directory"), f"<code>{rich.escape(self.cwd)}</code>"))
+        pairs.append((self.strings("rich_status"), status))
+        pairs.append(
+            (
+                self.strings("rich_duration"),
+                rich.escape(self._format_duration((self.finished or time.monotonic()) - self.started)),
+            )
+        )
+
+        doc.add(
+            rich.heading(
+                f'{rich.emoji(5472111548572900003, "⌨️")} {rich.escape(self.strings("rich_title"))}',
+                3,
+                raw=True,
+            )
+        )
+        doc.add(rich.key_value_table(pairs, raw_values=True), len(pairs) + 1)
+
+        stdout = self._redact(self.stdout).strip("\n")
+        stderr = self._redact(self.stderr).strip("\n")
+        reserve = min(len(stderr) + 256, 8000) if stderr else 0
+        cut = False
+
+        if stdout:
+            parsed = self._output_table(stdout)
+            added = False
+            if parsed:
+                doc.add(rich.heading(f"📊 {self.strings('rich_table')}", 4))
+                added, shown = doc.add_table(
+                    parsed,
+                    reserve=reserve + 256,
+                    caption_cut=self.strings("rich_rows_cut"),
+                )
+                if added:
+                    cut = shown < parsed.body_rows
+                    raw = rich.details(self.strings("rich_raw"), rich.pre(stdout))
+                    if doc.fits(raw, 2) and len(raw) + reserve + 256 <= doc.remaining:
+                        doc.add(raw, 2)
+
+            if not added:
+                doc.add(rich.heading(f"📼 {self.strings('rich_stdout')}", 4))
+                cut = doc.add_pre_tail(stdout, reserve=reserve) or cut
+
+        if stderr:
+            doc.add(rich.heading(f"🚫 {self.strings('rich_stderr')}", 4))
+            cut = doc.add_pre_tail(stderr) or cut
+
+        if not stdout and not stderr:
+            doc.add(rich.paragraph(self.strings("rich_no_output")))
+
+        if cut:
+            doc.add(rich.footer(self.strings("rich_cut")))
+
+        return doc.html(), cut
+
+    async def _send_rich_result(self) -> bool:
+        if not self.config.get("RICH_OUTPUT", True):
+            return False
+
+        try:
+            html, cut = self._rich_document()
+            self.message = await rich.answer(self.message, html)
+        except Exception as e:
+            logger.debug("Rich terminal output unavailable: %s", e)
+            return False
+
+        if cut:
+            await self.send_full_output(force=True)
+
+        return True
+
+    async def _send_text_table(self):
+        """Regular messages can't hold tables: send an aligned copy if asked for."""
+        if self.table_mode != "force":
+            return
+
+        label, output = self._full_output()
+        parsed = self._output_table(self._redact(output))
+        if not parsed:
+            return
+
+        text = parsed.to_text(max_rows=60)
+        if len(text) > 3800:
+            text = parsed.to_text(max_rows=15)
+
+        await self.client.send_message(
+            utils.get_chat_id(self.message[0] if isinstance(self.message, list) else self.message),
+            f"📊 <b>{utils.escape_html(self.strings('rich_table'))}</b>\n"
+            f"<pre>{utils.escape_html(text[:3900])}</pre>",
+            reply_to=getattr(self.request_message, "id", None),
+            link_preview=False,
+        )
 
     def _full_output(self) -> typing.Tuple[str, str]:
         if self.rc not in (None, 0) and self.stderr:
@@ -252,13 +394,13 @@ class MessageEditor:
 
         return self.strings("stdout"), self.stdout
 
-    async def send_full_output(self):
+    async def send_full_output(self, force: bool = False):
         label, output = self._full_output()
         if not output:
             return
 
         preview_limit = 2048 if label == self.strings("stdout") else 1024
-        if len(output) <= preview_limit:
+        if not force and len(output) <= preview_limit:
             return
 
         command = self._redact(self.command)
@@ -269,9 +411,10 @@ class MessageEditor:
             f"<b>Full terminal output:</b> <code>{utils.escape_html(command)}</code>"
         )
         chunks = split_text_for_telegram(output)
+        message = self.message[0] if isinstance(self.message, list) else self.message
         for index, chunk in enumerate(chunks, 1):
-            await self.message.client.send_message(
-                self.message.peer_id,
+            await message.client.send_message(
+                message.peer_id,
                 format_output_page(title, chunk, index, len(chunks)),
                 reply_to=getattr(self.request_message, "id", None),
                 link_preview=False,
@@ -348,7 +491,7 @@ class SudoMessageEditor(MessageEditor):
             logger.debug(e)
 
         command = "<code>" + utils.escape_html(self._redact(self.command)) + "</code>"
-        self.authmsg = await self.message[0].client.send_message(
+        self.authmsg = await self.client.send_message(
             "me",
             self.strings("auth_msg").format(
                 utils.escape_html(prompt),
@@ -357,9 +500,9 @@ class SudoMessageEditor(MessageEditor):
         )
 
         if self._auth_handler_registered:
-            self.message[0].client.remove_event_handler(self.on_message_edited)
+            self.client.remove_event_handler(self.on_message_edited)
 
-        self.message[0].client.add_event_handler(
+        self.client.add_event_handler(
             self.on_message_edited,
             telethon.events.messageedited.MessageEdited(chats=["me"]),
         )
@@ -536,6 +679,31 @@ class TerminalMod(loader.Module):
         ),
         "redact_secrets_cfg": "Mask common tokens/passwords in terminal output and history",
         "scripts_ignore_cfg": "Comma-separated patterns ignored by terminal directory watchers",
+        "rich_output_cfg": (
+            "Send the finished command as a Telegram rich message: a summary table,"
+            " code blocks and real tables. Falls back to regular formatting"
+        ),
+        "rich_tables_cfg": (
+            "Detect tables in command output (ps, df, docker ps, ls -l, Markdown and"
+            " box tables, TSV) and show them as rich tables"
+        ),
+        "rich_title": "Terminal",
+        "rich_command": "Command",
+        "rich_directory": "Directory",
+        "rich_status": "Exit code",
+        "rich_duration": "Duration",
+        "rich_table": "Output",
+        "rich_stdout": "Stdout",
+        "rich_stderr": "Stderr",
+        "rich_raw": "Raw output",
+        "rich_no_output": "No output",
+        "rich_rows_cut": "Showing {} of {} rows",
+        "rich_cut": "The output was cut: the full output follows in separate messages.",
+        "_cmd_doc_terminaltable": (
+            "<command> - Execute shell command and show its output as a table"
+            " (alias: .tt). Understands aligned columns, Markdown/box tables,"
+            " JSON, CSV, TSV and KEY=VALUE lines"
+        ),
         "what_to_kill": (
             "<emoji document_id=5210952531676504517>🚫</emoji> <b>Reply to a terminal command to terminate it</b>"
         ),
@@ -810,6 +978,18 @@ class TerminalMod(loader.Module):
                 "REDACT_SECRETS",
                 True,
                 lambda: self.strings("redact_secrets_cfg"),
+                validator=loader.validators.Boolean(),
+            ),
+            loader.ConfigValue(
+                "RICH_OUTPUT",
+                True,
+                lambda: self.strings("rich_output_cfg"),
+                validator=loader.validators.Boolean(),
+            ),
+            loader.ConfigValue(
+                "RICH_TABLES",
+                True,
+                lambda: self.strings("rich_tables_cfg"),
                 validator=loader.validators.Boolean(),
             ),
             loader.ConfigValue(
@@ -2032,6 +2212,32 @@ class TerminalMod(loader.Module):
 
         await self.run_command(message, cmd)
 
+    @loader.command(alias="tt")
+    async def terminaltablecmd(self, message):
+        """<command> - Execute shell command and show its output as a table (alias: .tt)"""
+        cmd = utils.get_args_raw(message)
+
+        if not cmd:
+            await utils.answer(
+                message,
+                self.strings("empty_command").format(
+                    utils.escape_html(self._get_cwd())
+                ),
+            )
+            return
+
+        if cmd.startswith("!"):
+            history_cmd = self._history_entry(cmd)
+            if history_cmd is False:
+                await utils.answer(message, self.strings("history_invalid"))
+                return
+
+            if history_cmd:
+                cmd = history_cmd
+
+        self._add_history(cmd)
+        await self.run_command(message, cmd, table_mode="force")
+
     @loader.command(alias="t-rg")
     async def terminalmodecmd(self, message):
         """<time|off|status> - Enable terminal mode in current chat (alias: .t-rg)"""
@@ -2237,6 +2443,7 @@ class TerminalMod(loader.Module):
         message: telethon.tl.types.Message,
         cmd: str,
         editor: typing.Optional[MessageEditor] = None,
+        table_mode: typing.Optional[str] = None,
     ):
         cmd = self._append_sudo_stdin_switch(cmd)
         cwd = self._get_cwd()
@@ -2289,6 +2496,9 @@ class TerminalMod(loader.Module):
                 cwd,
                 self._tg_id,
             )
+
+        if table_mode is not None:
+            editor.table_mode = table_mode
 
         if self.config["INTERACTIVE_TTY"]:
             readers = asyncio.gather(
