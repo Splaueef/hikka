@@ -270,15 +270,21 @@ class MessageEditor:
         hours, minutes = divmod(minutes, 60)
         return f"{hours}h {minutes:02d}m {seconds:02d}s" if hours else f"{minutes}m {seconds:02d}s"
 
-    def _output_table(self, output: str) -> typing.Optional[rich.ParsedTable]:
+    def _output_segments(self, output: str) -> typing.Optional[typing.List[rich.Segment]]:
+        """Output split into text and tables, or None when it holds no table."""
         if self.table_mode == "off" or not output.strip():
             return None
 
         try:
-            return rich.parse_table(output, force=self.table_mode == "force")
+            segments = rich.split_output(output, force=self.table_mode == "force")
         except Exception:
             logger.debug("Could not parse terminal output as a table", exc_info=True)
             return None
+
+        if any(segment.kind == "table" for segment in segments):
+            return segments
+
+        return None
 
     def _rich_document(self) -> typing.Tuple[str, bool]:
         """Final result as a rich message. Returns (html, output was cut)."""
@@ -319,20 +325,19 @@ class MessageEditor:
         cut = False
 
         if stdout:
-            parsed = self._output_table(stdout)
+            segments = self._output_segments(stdout)
             added = False
-            if parsed:
+            if segments:
                 doc.add(rich.heading(f"📊 {self.strings('rich_table')}", 4))
-                added, shown = doc.add_table(
-                    parsed,
+                cut = doc.add_segments(
+                    segments,
                     reserve=reserve + 256,
                     caption_cut=self.strings("rich_rows_cut"),
                 )
-                if added:
-                    cut = shown < parsed.body_rows
-                    raw = rich.details(self.strings("rich_raw"), rich.pre(stdout))
-                    if doc.fits(raw, 2) and len(raw) + reserve + 256 <= doc.remaining:
-                        doc.add(raw, 2)
+                added = True
+                raw = rich.details(self.strings("rich_raw"), rich.pre(stdout))
+                if doc.fits(raw, 2) and len(raw) + reserve + 256 <= doc.remaining:
+                    doc.add(raw, 2)
 
             if not added:
                 doc.add(rich.heading(f"📼 {self.strings('rich_stdout')}", 4))
@@ -372,13 +377,23 @@ class MessageEditor:
             return
 
         label, output = self._full_output()
-        parsed = self._output_table(self._redact(output))
-        if not parsed:
+        segments = self._output_segments(self._redact(output))
+        if not segments:
             return
 
-        text = parsed.to_text(max_rows=60)
+        def render(max_rows):
+            return "\n\n".join(
+                segment.table.to_text(max_rows=max_rows)
+                if segment.kind == "table"
+                else "─" * 24
+                if segment.kind == "divider"
+                else segment.text
+                for segment in segments
+            )
+
+        text = render(60)
         if len(text) > 3800:
-            text = parsed.to_text(max_rows=15)
+            text = render(15)
 
         message = self.message[0] if isinstance(self.message, list) else self.message
         await message.client.send_message(
@@ -685,8 +700,9 @@ class TerminalMod(loader.Module):
             " code blocks and real tables. Falls back to regular formatting"
         ),
         "rich_tables_cfg": (
-            "Detect tables in command output (ps, df, docker ps, ls -l, Markdown and"
-            " box tables, TSV) and show them as rich tables"
+            "Detect tables in command output (ps, df, docker ps, ls -l, printf tables"
+            " of scripts, Key: value blocks, Markdown and box tables, TSV) and show"
+            " them as rich tables"
         ),
         "rich_title": "Terminal",
         "rich_command": "Command",
