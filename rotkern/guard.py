@@ -10,7 +10,9 @@ resources:
   module. Each module has a budget, a share of one core. When a module overspends
   it, its coroutines are delayed between steps, its executor jobs wait before
   they start, its threads lose priority and its subprocesses are paused with
-  SIGSTOP until the budget recovers. Core modules are never limited.
+  SIGSTOP until the budget recovers. A subprocess the event loop waits for is
+  never paused, since that would stop the whole userbot. Core modules are never
+  limited. ``ROTKERN_GUARD=0`` in the environment turns the guard off.
 
 * Permissions. Actions a module takes outside of its own area are checked
   against the permissions the owner has granted it: running processes, writing
@@ -46,6 +48,15 @@ logger = logging.getLogger(__name__)
 
 DB_KEY = f"{__package__}.guard"
 
+# ROTKERN_GUARD=0 turns the guard off entirely, e.g. to rule it out when the
+# userbot misbehaves: no hooks, no CPU limits, no permission checks
+DISABLED = os.environ.get("ROTKERN_GUARD", "").strip().lower() in {
+    "0",
+    "off",
+    "false",
+    "no",
+}
+
 AUDIT = "audit"
 ENFORCE = "enforce"
 
@@ -54,6 +65,9 @@ DEFAULT_CPU_LIMIT = 50  # Percent of one core
 # slowed down, so short bursts (a heavy command once in a while) stay fast
 BURST_SECONDS = 4
 MAX_STEP_DELAY = 10
+# A module never owes more than this many seconds of waiting, however long it
+# blocked the event loop, so one bad call doesn't slow it down for minutes
+MAX_DEBT_SECONDS = 30
 SAMPLE_INTERVAL = 0.2
 NOTIFY_COOLDOWN = 600
 
@@ -372,7 +386,7 @@ def check(owner: typing.Optional[str], perm: str, detail: str = "") -> bool:
     Returns True when it may. Otherwise records the attempt and, in ``enforce``
     mode, raises :class:`GuardPermissionError`; in ``audit`` mode returns False.
     """
-    if owner is None or is_granted(owner, perm):
+    if owner is None or DISABLED or is_granted(owner, perm):
         return True
 
     blocked = settings.mode == ENFORCE
@@ -631,10 +645,11 @@ class CpuLimiter:
     def __init__(self):
         self._lock = threading.Lock()
         self._buckets: typing.Dict[str, _Bucket] = {}
-        self._threads: typing.Dict[int, list] = {}  # ident -> [owner, cpu mark, niced]
+        # ident -> [owner, cpu mark, niced, dedicated]
+        self._threads: typing.Dict[int, list] = {}
         self._procs: typing.Dict[int, list] = (
             {}
-        )  # pid -> [owner, process, cpu, stopped]
+        )  # pid -> [owner, process, cpu, stopped, pausable]
         self.notifications: typing.Deque[typing.Tuple[str, float]] = collections.deque(
             maxlen=100
         )
@@ -643,7 +658,7 @@ class CpuLimiter:
 
     def rate(self, owner: str) -> typing.Optional[float]:
         """Cores the module may use, or None when it is not limited"""
-        if not settings.cpu_enabled:
+        if DISABLED or not settings.cpu_enabled:
             return None
 
         percent = settings.limits.get(owner, settings.default_limit)
@@ -677,7 +692,7 @@ class CpuLimiter:
                 return
 
             self._refill(bucket, rate, time.monotonic())
-            bucket.tokens -= seconds
+            bucket.tokens = max(bucket.tokens - seconds, -rate * MAX_DEBT_SECONDS)
             if bucket.tokens < 0 and not bucket.in_debt:
                 bucket.in_debt = True
                 bucket.throttled += 1
@@ -737,11 +752,22 @@ class CpuLimiter:
 
     # Threads
 
-    def thread_enter(self, owner: str) -> typing.Optional[list]:
+    def thread_enter(
+        self,
+        owner: str,
+        dedicated: bool = False,
+    ) -> typing.Optional[list]:
+        """
+        Charge the CPU time of the current thread to `owner` until `thread_exit`.
+
+        Only a `dedicated` thread, one the module started for itself, may lose
+        priority: an executor's worker goes on to run other jobs, the core's too,
+        and its priority can't be raised back without privileges.
+        """
         ident = threading.get_ident()
         with self._lock:
             previous = self._threads.get(ident)
-            self._threads[ident] = [owner, time.thread_time(), False]
+            self._threads[ident] = [owner, time.thread_time(), False, dedicated]
         return previous
 
     def thread_exit(self, previous: typing.Optional[list]):
@@ -757,7 +783,16 @@ class CpuLimiter:
 
     # Subprocesses
 
-    def add_process(self, owner: str, pid: int):
+    def add_process(self, owner: str, pid: int, pausable: bool = True):
+        """
+        Charge the CPU time of process `pid` and its children to `owner`.
+
+        A process that the event loop's thread waits for, which is what happens
+        to one started synchronously in a coroutine (`subprocess.run` and the
+        like), must never be paused: that would stop the whole userbot until the
+        module's budget recovered, and the module would then be charged for the
+        pause too, so every next call would freeze it for longer.
+        """
         try:
             import psutil
 
@@ -768,7 +803,7 @@ class CpuLimiter:
             return
 
         with self._lock:
-            self._procs[pid] = [owner, process, cpu, False]
+            self._procs[pid] = [owner, process, cpu, False, pausable]
 
     def owns_process(self, owner: str, pid: int) -> bool:
         state = self._procs.get(pid)
@@ -839,7 +874,7 @@ class CpuLimiter:
 
         for state, ident, seconds in charges:
             self.charge(state[0], seconds)
-            if not state[2] and self.delay(state[0]) > 0:
+            if state[3] and not state[2] and self.delay(state[0]) > 0:
                 # A running thread can't be paused safely, so it gets the lowest
                 # priority instead and yields to everything else
                 state[2] = True
@@ -877,7 +912,7 @@ class CpuLimiter:
             self.charge(owner, max(0.0, cpu - state[2]))
             state[2] = cpu
 
-            rate = self.rate(owner)
+            rate = self.rate(owner) if state[4] else None
             if rate is None:
                 if state[3]:
                     self._signal_tree(process, signal.SIGCONT)
@@ -1002,6 +1037,7 @@ def metered(
     """Wrap a module's coroutine so its CPU use is charged to `owner`"""
     if (
         owner is None
+        or DISABLED
         or not asyncio.iscoroutine(coro)
         or isinstance(coro, _Metered)
         or current_owner.get() == owner
@@ -1036,6 +1072,9 @@ def _make_task_factory(previous: typing.Optional[typing.Callable]):
 
 def install_loop(loop: typing.Optional[asyncio.AbstractEventLoop] = None):
     """Make tasks created on `loop` from modules' coroutines metered"""
+    if DISABLED:
+        return
+
     loop = loop or asyncio.get_event_loop()
     previous = loop.get_task_factory()
     if getattr(previous, "_guard", False):
@@ -1082,6 +1121,11 @@ def _patch_executor():
     concurrent.futures.ThreadPoolExecutor.submit = submit
 
 
+def _is_executor_worker(thread: threading.Thread) -> bool:
+    target = getattr(thread, "_target", None)
+    return getattr(target, "__module__", None) == "concurrent.futures.thread"
+
+
 def _patch_threads():
     original = threading.Thread.start
     if getattr(original, "_guard", False):
@@ -1089,12 +1133,15 @@ def _patch_threads():
 
     @functools.wraps(original)
     def start(self):
-        owner = _owner_here()
+        # An executor starts its workers from `submit`, so they would look like
+        # threads of whichever module submitted first and stay so for good. Their
+        # jobs are charged one by one by the `submit` patch instead
+        owner = None if _is_executor_worker(self) else _owner_here()
         if owner is not None:
             run = self.run
 
             def guarded_run():
-                previous = limiter.thread_enter(owner)
+                previous = limiter.thread_enter(owner, dedicated=True)
                 token = current_owner.set(owner)
                 try:
                     run()
@@ -1120,7 +1167,14 @@ def _patch_subprocess():
         owner = _owner_here()
         original_init(self, *args, **kwargs)
         if owner is not None and getattr(self, "pid", None):
-            limiter.add_process(owner, self.pid)
+            # On the event loop's thread the caller most likely waits for the
+            # process right away, blocking the loop: it must not be paused.
+            # asyncio's own subprocesses are made pausable below
+            limiter.add_process(
+                owner,
+                self.pid,
+                pausable=asyncio._get_running_loop() is None,
+            )
 
     popen_init._guard = True
     subprocess.Popen.__init__ = popen_init
@@ -1141,8 +1195,9 @@ def _patch_subprocess():
                     check(owner, "subprocess", f"{name} {detail}")
 
                 process = await original(*args, **kwargs)
-                if owner is not None and not limiter.owns_process(owner, process.pid):
-                    limiter.add_process(owner, process.pid)
+                if owner is not None:
+                    # Awaited, so pausing it holds up only the module
+                    limiter.add_process(owner, process.pid, pausable=True)
                 return process
 
             create._guard = True
@@ -1185,6 +1240,13 @@ def install():
     """Install the guard's hooks. Safe to call more than once"""
     global _installed
     if _installed:
+        return
+
+    if DISABLED:
+        logger.warning(
+            "Module guard is off (ROTKERN_GUARD=%s)", os.environ["ROTKERN_GUARD"]
+        )
+        _installed = True
         return
 
     _installed = True
