@@ -5,11 +5,11 @@ import unittest
 
 
 # proxypass only needs this callback from the dependency-heavy utility module.
-utils_stub = types.ModuleType("hikka.utils")
+utils_stub = types.ModuleType("rotkern.utils")
 utils_stub.atexit = lambda _callback: None
-sys.modules.setdefault("hikka.utils", utils_stub)
+sys.modules.setdefault("rotkern.utils", utils_stub)
 
-from hikka.web.proxypass import ProxyPasser, _extract_tunnel_url
+from rotkern.web.proxypass import ProxyPasser, _extract_tunnel_url
 
 
 class ExtractTunnelUrlTest(unittest.TestCase):

@@ -57,14 +57,14 @@ if [ -d "Hikka/hikka" ]; then
 	DIR_CHANGED="yes"
 fi
 if [ -f ".setup_complete" ]; then
-	# If hikka is already installed by this script
+	# If Rotkern (formerly Hikka) is already installed by this script
 	PYVER=""
 	if echo "$OSTYPE" | grep -qE '^linux-gnu.*'; then
 		PYVER="3"
 	fi
 	printf "\rExisting installation detected"
 	clear
-	"python$PYVER" -m hikka "$@"
+	"python$PYVER" -m rotkern "$@"
 	exit $?
 elif [ "$DIR_CHANGED" = "yes" ]; then
 	cd ..
@@ -156,7 +156,7 @@ touch .setup_complete
 printf "\r\033[K\033[0;32mDependencies installed!\e[0m"
 printf "\n\033[0;32mStarting...\e[0m\n\n"
 
-${SUDO_CMD}"python$PYVER" -m hikka "$@" || {
+${SUDO_CMD}"python$PYVER" -m rotkern "$@" || {
 	printf "\033[1;31mPython scripts failed\e[0m"
 	exit 5
 }

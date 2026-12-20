@@ -9,12 +9,12 @@ import unittest
 from unittest import mock
 
 with mock.patch("sys.argv", ["hikka-tests"]):
-    import hikka.main  # noqa: F401 - mirror the application's bootstrap order
+    import rotkern.main  # noqa: F401 - mirror the application's bootstrap order
 from telethon.tl.types import Message, PeerChat, PeerUser
 
-from hikka import database, dispatcher, loader, log, security, tl_cache, utils
-from hikka.inline import core as inline_core
-from hikka.types import CacheRecordEntity, CacheRecordPerms
+from rotkern import database, dispatcher, loader, log, security, tl_cache, utils
+from rotkern.inline import core as inline_core
+from rotkern.types import CacheRecordEntity, CacheRecordPerms
 
 
 class _Client:
@@ -153,7 +153,7 @@ def _watcher(**tags):
         calls.append(message)
 
     watcher.__self__ = _Module()
-    watcher.__module__ = "hikka.modules.test"
+    watcher.__module__ = "rotkern.modules.test"
     for tag, value in tags.items():
         setattr(watcher, tag, value)
 
@@ -256,7 +256,7 @@ class LogCallerTest(unittest.TestCase):
 class LogBufferTest(unittest.TestCase):
     def _record(self, *args, exc_info=None):
         return log.logging.LogRecord(
-            "hikka.test", log.logging.ERROR, __file__, 1, "value %s", args, exc_info
+            "rotkern.test", log.logging.ERROR, __file__, 1, "value %s", args, exc_info
         )
 
     def test_buffered_record_drops_heavy_references(self):

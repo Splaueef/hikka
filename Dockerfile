@@ -65,4 +65,4 @@ USER hikka
 EXPOSE 8080
 
 ENTRYPOINT ["hikka-entrypoint"]
-CMD ["python", "-m", "hikka", "--proxy-pass", "--no-tty"]
+CMD ["python", "-m", "rotkern", "--proxy-pass", "--no-tty"]

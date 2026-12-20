@@ -2,7 +2,7 @@
 
 import unittest
 
-import hikka  # noqa: F401 - installs the HTML compatibility layer
+import rotkern  # noqa: F401 - installs the HTML compatibility layer
 import pyrogram
 from telethon import events
 from telethon.extensions import html

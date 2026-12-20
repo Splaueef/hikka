@@ -6,13 +6,13 @@ import unittest
 from unittest import mock
 
 with mock.patch("sys.argv", ["hikka-tests"]):
-    import hikka.main  # noqa: F401 - mirror the application's bootstrap order
+    import rotkern.main  # noqa: F401 - mirror the application's bootstrap order
 from aiogram.types import InlineKeyboardMarkup
 from telethon.tl.types import Updates
 
-from hikka.compat.pyroproxy import PyroProxyClient
-from hikka.inline.types import InlineCall
-from hikka.inline.utils import Utils
+from rotkern.compat.pyroproxy import PyroProxyClient
+from rotkern.inline.types import InlineCall
+from rotkern.inline.utils import Utils
 
 
 class Aiogram3CompatTest(unittest.IsolatedAsyncioTestCase):

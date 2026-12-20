@@ -15,7 +15,7 @@ services:
         stop_signal: SIGINT
         stop_grace_period: 30s
         restart: unless-stopped
-        command: ["python", "-m", "hikka", "--proxy-pass", "--no-tty"]
+        command: ["python", "-m", "rotkern", "--proxy-pass", "--no-tty"]
         ports:
             # Keep the unencrypted setup page local. Remote setup uses the
             # temporary HTTPS lhr.life URL printed in `docker compose logs`.
