@@ -5,16 +5,16 @@ import unittest
 from unittest import mock
 
 with mock.patch("sys.argv", ["hikka-tests"]):
-    import hikka.main  # noqa: F401 - mirror the application's bootstrap order
+    import rotkern.main  # noqa: F401 - mirror the application's bootstrap order
 
-from hikka import utils
-from hikka.inline.events import Events
-from hikka.web.root import Web
+from rotkern import utils
+from rotkern.inline.events import Events
+from rotkern.web.root import Web
 
 
 class RandTest(unittest.TestCase):
     def test_rand_uses_the_os_random_source(self):
-        with mock.patch("hikka.utils.secrets.choice", return_value="a") as choice:
+        with mock.patch("rotkern.utils.secrets.choice", return_value="a") as choice:
             self.assertEqual(utils.rand(4), "aaaa")
         self.assertEqual(choice.call_count, 4)
 
@@ -38,7 +38,7 @@ class WebAuthorizeButtonTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_other_users_and_malformed_tokens_are_ignored(self):
         events = _events()
-        with self.assertLogs("hikka.inline.events", "WARNING"):
+        with self.assertLogs("rotkern.inline.events", "WARNING"):
             await events._callback_query_handler(_call(2, "authorize_web_" + "a1" * 8))
             await events._callback_query_handler(_call(1, "authorize_web_short"))
         self.assertEqual(events._web_auth_tokens, [])
@@ -57,8 +57,8 @@ class WebAuthRateLimitTest(unittest.IsolatedAsyncioTestCase):
         web._sessions = []
         web._ratelimit = {}
         web.client_data = {}
-        with mock.patch.object(hikka.main, "hikka", types.SimpleNamespace(clients=[1])), mock.patch(
-            "hikka.web.root.utils.run_sync", side_effect=Exception
+        with mock.patch.object(rotkern.main, "hikka", types.SimpleNamespace(clients=[1])), mock.patch(
+            "rotkern.web.root.utils.run_sync", side_effect=Exception
         ):
             statuses = [
                 (await web.web_auth(_Request(forwarded="not-an-ip"))).status

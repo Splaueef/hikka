@@ -6,7 +6,7 @@ readonly PORT="${EXTERNAL_PORT:-3429}"
 
 if [[ ! -f docker-compose.yml ]]; then
     if [[ -e Hikka ]]; then
-        printf 'Hikka already exists, but is not a usable checkout.\n' >&2
+        printf 'Hikka (Rotkern) folder already exists, but is not a usable checkout.\n' >&2
         exit 1
     fi
 
@@ -22,7 +22,7 @@ fi
 umask 077
 printf 'EXTERNAL_PORT=%s\n' "$PORT" >.env
 
-printf 'Building and starting Hikka...\n'
+printf 'Building and starting Rotkern...\n'
 docker compose up --detach --build
 
 printf '\nLocal setup: http://127.0.0.1:%s\n' "$PORT"

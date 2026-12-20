@@ -46,7 +46,7 @@ jobs:
         run: python -m pip check
 
       - name: Compile Python sources
-        run: python -m compileall -q hikka tests
+        run: python -m compileall -q rotkern hikka tests
 
       - name: Run regression tests
         run: python -m unittest discover -s tests -v

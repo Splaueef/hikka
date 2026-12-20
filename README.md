@@ -1,6 +1,8 @@
 <div align="center">
 
-# Hikka (Custom Build)
+# Rotkern
+
+<i>Modular Telegram userbot, part of the RotKranz project. Rotkern is a fork of <a href="https://github.com/hikariatama/Hikka">Hikka</a>.</i>
 
 <img src="https://img.shields.io/badge/status-unofficial%20fork-orange">
 <img src="https://img.shields.io/badge/build-custom-blue">
@@ -89,6 +91,19 @@ You are responsible for all actions taken by your account.
 
 ---
 
+## Renamed from Hikka
+
+This userbot was called Hikka. The package is now `rotkern`, and the old names
+keep working, so an existing installation updates in place:
+
+- `python3 -m hikka` still starts the userbot, and `import hikka.<name>` gives
+  the same modules as `rotkern.<name>`, so third-party modules keep working.
+- Database sections named `hikka.*` are renamed to `rotkern.*` on the first start;
+  modules that still use the old names read and write the same data.
+- Session files (`hikka-<id>.session`), the Telegram chats and folder the
+  userbot created, and the module API (`hikka_commands`, `hikka_me`, ...) keep
+  their names for now.
+
 ## Installation
 
 ### Installation page
@@ -108,15 +123,15 @@ Python 3.11 or newer is required.
 ```bash
 apt update && apt install git libcairo2 -y
 git clone https://github.com/Splaueef/hikka
-cd Hikka
+cd hikka
 pip install -r requirements.txt
-python3 -m hikka
+python3 -m rotkern
 ```
 
 ### Docker installation
 
 Docker Engine with the Compose plugin must be installed and running. Clone the
-repository and start Hikka through the provided script:
+repository and start Rotkern through the provided script:
 
 ```bash
 git clone https://github.com/Splaueef/hikka.git
@@ -124,14 +139,14 @@ cd hikka
 ./docker.sh
 ```
 
-Docker Compose also starts a private Redis service and configures Hikka to use
+Docker Compose also starts a private Redis service and configures Rotkern to use
 it for its database and database backups. Redis data is persisted in the
 `redis` Docker volume and is not exposed outside the Compose network. If Redis
 is temporarily unavailable, backups automatically fall back to the private
 `hikka-backups` Telegram channel.
 
 The application checkout and dynamically installed Python packages live in the
-`worker` volume. On every container start Hikka pulls a fast-forward update and
+`worker` volume. On every container start Rotkern pulls a fast-forward update and
 installs its current requirements. This means `.update`, downloaded modules,
 sessions, and module dependencies survive container recreation; neither
 `docker compose up --build` nor an automatic application update resets them.
@@ -150,7 +165,7 @@ https://<random-name>.lhr.life
 ```
 
 Do **not** use `https://admin.localhost.run`: it is a localhost.run service
-page, not the Hikka login page. If the `lhr.life` address is not printed within
+page, not the Rotkern login page. If the `lhr.life` address is not printed within
 30 seconds, keep watching the container output until the tunnel starts:
 
 ```bash

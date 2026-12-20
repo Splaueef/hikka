@@ -10,14 +10,14 @@ import unittest
 from unittest import mock
 
 with mock.patch("sys.argv", ["hikka-tests"]):
-    import hikka.main  # noqa: F401 - mirror the application's bootstrap order
+    import rotkern.main  # noqa: F401 - mirror the application's bootstrap order
 
 from telethon.tl.functions.account import DeleteAccountRequest, UpdateStatusRequest
 from telethon.tl.functions.messages import DeleteHistoryRequest
 
-from hikka import guard
+from rotkern import guard
 
-FAKE_FILE = "<external hikka.modules.fake_guard_mod>"
+FAKE_FILE = "<external rotkern.modules.fake_guard_mod>"
 OWNER = "FakeGuardMod"
 
 MODULE_SOURCE = """
@@ -64,7 +64,7 @@ def db_set(db, section):
 
 
 def check_request(request):
-    from hikka import guard
+    from rotkern import guard
 
     guard.check_tg_request(request, depth=1)
 
@@ -310,15 +310,15 @@ class PermissionTest(GuardTestCase):
         self.assertEqual(guard.records(OWNER), [])
 
         self.mod["db_set"](db, "OtherMod")
-        self.mod["db_get"](db, "hikka.inline")
+        self.mod["db_get"](db, "rotkern.inline")
         perms = {(r.perm, r.detail) for r in guard.records(OWNER)}
         self.assertEqual(
             perms,
-            {("db_foreign", "write OtherMod"), ("secrets", "db hikka.inline")},
+            {("db_foreign", "write OtherMod"), ("secrets", "db rotkern.inline")},
         )
 
     def test_core_database_access_is_not_checked(self):
-        _DB().set("hikka.inline", "bot_token", "x")
+        _DB().set("rotkern.inline", "bot_token", "x")
         self.assertEqual(guard.records(), [])
 
     def test_dangerous_telegram_requests(self):

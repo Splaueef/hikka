@@ -5,14 +5,14 @@ import unittest
 from unittest import mock
 
 with mock.patch("sys.argv", ["hikka-tests"]):
-    import hikka.main  # noqa: F401 - mirror the application's bootstrap order
+    import rotkern.main  # noqa: F401 - mirror the application's bootstrap order
 
 from telethon.errors import RPCError
 from telethon.tl import functions
 from telethon.tl.types import InputRichMessageHTML, PeerUser
 
-from hikka import rich
-from hikka.modules.terminal import MessageEditor, TerminalMod
+from rotkern import rich
+from rotkern.modules.terminal import MessageEditor, TerminalMod
 
 DF = """Filesystem      Size  Used Avail Use% Mounted on
 /dev/vda        252G  8.9G   60G  13% /
@@ -294,7 +294,7 @@ class DeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_refusal_falls_back_and_pauses_rich(self):
         message = _Message()
         message.client.side_effect = RPCError(None, "RICH_MESSAGE_FORBIDDEN", 400)
-        with mock.patch("hikka.utils.answer", new_callable=mock.AsyncMock) as answer:
+        with mock.patch("rotkern.utils.answer", new_callable=mock.AsyncMock) as answer:
             answer.return_value = "fallback"
             result = await rich.answer(message, "<p>x</p>", fallback="<b>x</b>")
 
