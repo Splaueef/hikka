@@ -29,6 +29,7 @@ import asyncio
 import collections
 import contextlib
 import signal
+import threading
 import importlib
 import json
 import logging
@@ -60,7 +61,7 @@ from telethon.sessions import MemorySession, SQLiteSession
 from telethon.tl.functions.account import GetPasswordRequest
 from telethon.tl.functions.auth import CheckPasswordRequest
 
-from . import database, loader, utils, version
+from . import database, guard, loader, utils, version
 from ._internal import print_banner
 from .dispatcher import CommandDispatcher
 from .qr import QRCode
@@ -375,12 +376,27 @@ def raise_auth():
     raise InteractiveAuthRequired()
 
 
+# Seconds the normal shutdown may take after SIGTERM before the process saves
+# its state and exits without waiting for modules' threads
+STOP_TIMEOUT = 10
+
+
+def _force_exit():
+    with contextlib.suppress(Exception):
+        database.flush_all()
+    with contextlib.suppress(Exception):
+        guard.limiter.resume_all()
+    logging.warning("Shutdown took too long, exiting without waiting for modules")
+    os._exit(0)
+
+
 class Rotkern:
     """Main userbot instance, which can handle multiple clients"""
 
     def __init__(self):
         global BASE_DIR, BASE_PATH, CONFIG_PATH
         self.omit_log = False
+        self._stopping = False
         self.arguments = parse_arguments()
         if self.arguments.data_root:
             BASE_DIR = self.arguments.data_root
@@ -934,8 +950,6 @@ class Rotkern:
         ) and not await self._initial_setup():
             return
 
-        self._handle_stop_signal()
-
         self.loop.set_exception_handler(
             lambda _, x: logging.error(
                 "Exception on event loop! %s",
@@ -947,18 +961,35 @@ class Rotkern:
         await asyncio.gather(*[self.amain_wrapper(client) for client in self.clients])
 
     def _handle_stop_signal(self):
-        """Exit on SIGTERM through SystemExit, so atexit handlers save the state"""
+        """
+        Exit on SIGTERM through SystemExit, so atexit handlers save the state.
 
-        def stop():
+        The handler is a plain signal handler rather than an event loop one, so
+        it also runs while a module blocks the loop. The exit itself can still
+        hang: Python waits for non-daemon threads and executor jobs of modules
+        before it exits. So after STOP_TIMEOUT seconds the state is saved and the
+        process exits anyway, well before systemd would kill it.
+        """
+
+        def stop(*_):
+            if self._stopping:
+                # A second SIGTERM (or ^C after it) means now
+                _force_exit()
+
+            self._stopping = True
             logging.warning("Got SIGTERM, shutting down")
+            timer = threading.Timer(STOP_TIMEOUT, _force_exit)
+            timer.daemon = True
+            timer.start()
             raise SystemExit(0)
 
         # A restart sets its own SIGTERM handler later, which replaces this one
-        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
-            self.loop.add_signal_handler(signal.SIGTERM, stop)
+        with contextlib.suppress(ValueError):
+            signal.signal(signal.SIGTERM, stop)
 
     def main(self):
         """Main entrypoint"""
+        self._handle_stop_signal()
         self.loop.run_until_complete(self._main())
         self.loop.close()
 
