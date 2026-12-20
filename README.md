@@ -104,6 +104,25 @@ keep working, so an existing installation updates in place:
   userbot created, and the module API (`hikka_commands`, `hikka_me`, ...) keep
   their names for now.
 
+## Module guard
+
+Third-party modules get a CPU budget (by default 50% of one core) and their
+actions are checked against permissions, see `.guard`, `.cpustat`, `.cpulimit`
+and `.perms`. To rule the guard out when something misbehaves, start the
+userbot with `ROTKERN_GUARD=0` in the environment; it then installs no hooks,
+limits nothing and checks nothing. With systemd:
+
+```bash
+sudo systemctl edit hikka
+```
+
+and add
+
+```ini
+[Service]
+Environment=ROTKERN_GUARD=0
+```
+
 ## Installation
 
 ### Installation page

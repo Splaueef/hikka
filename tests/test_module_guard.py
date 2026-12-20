@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -88,6 +89,17 @@ class FakeGuardMod:
 
 async def offload(seconds):
     await asyncio.to_thread(burn, seconds)
+
+
+async def run_busy_process(seconds):
+    # Blocks the event loop until the process is done, as many modules do
+    code = f"import time\\nend = time.process_time() + {seconds}\\n"
+    code += "while time.process_time() < end: pass"
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def submit_to_new_executor(executor, seconds):
+    return executor.submit(burn, seconds)
 """
 
 
@@ -254,6 +266,148 @@ class CpuLimiterTest(GuardTestCase):
             guard.limiter.resume_all()
             process.kill()
             process.wait()
+
+
+class FreezeRegressionTest(GuardTestCase):
+    """A throttled module must never be able to stop the whole event loop"""
+
+    async def test_process_the_loop_waits_for_is_not_paused(self):
+        guard.settings.limits[OWNER] = 5
+        guard.limiter.reset()
+        guard.limiter.charge(OWNER, 5)  # Deep in debt already
+        self.assertTrue(guard.limiter.in_debt(OWNER))
+
+        # The process needs 0.5s of CPU. Paused at 5% of a core while the loop
+        # waits for it, it would take ten times that or more
+        with mock.patch.object(guard, "MAX_STEP_DELAY", 0.1):
+            start = time.monotonic()
+            await guard.metered(self.mod["run_busy_process"](0.5), OWNER)
+            took = time.monotonic() - start
+
+        # The old code needed about 100 seconds here
+        self.assertLess(took, 5)
+        self.assertFalse(
+            any(state[3] for state in guard.limiter._procs.values()),
+            "a process the event loop waits for was paused",
+        )
+
+    async def test_sync_process_on_loop_thread_is_not_pausable(self):
+        recorded = []
+        with mock.patch.object(
+            guard.limiter,
+            "add_process",
+            side_effect=lambda owner, pid, pausable=True: recorded.append(pausable),
+        ):
+            self.mod["run_process"]()
+
+        self.assertEqual(recorded, [False])
+
+    async def test_asyncio_process_is_pausable(self):
+        code = "<external rotkern.modules.fake_guard_mod_async>"
+        guard.register_code(code, OWNER)
+        namespace = {}
+        exec(
+            compile(
+                "import asyncio, sys\n"
+                "async def spawn():\n"
+                "    process = await asyncio.create_subprocess_exec(\n"
+                "        sys.executable, '-c', 'pass')\n"
+                "    await process.wait()\n",
+                code,
+                "exec",
+            ),
+            namespace,
+        )
+        recorded = []
+        with mock.patch.object(
+            guard.limiter,
+            "add_process",
+            side_effect=lambda owner, pid, pausable=True: recorded.append(pausable),
+        ):
+            await namespace["spawn"]()
+
+        self.assertEqual(recorded[-1], True)
+
+    def test_debt_is_capped(self):
+        guard.settings.limits[OWNER] = 50
+        guard.limiter.reset()
+        guard.limiter.charge(OWNER, 10_000)
+        self.assertLessEqual(guard.limiter.delay(OWNER), guard.MAX_STEP_DELAY)
+        tokens = guard.limiter._buckets[OWNER].tokens
+        self.assertGreaterEqual(tokens, -0.5 * guard.MAX_DEBT_SECONDS - 0.01)
+
+    def test_executor_worker_is_not_owned_by_module(self):
+        import concurrent.futures
+
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            # The module's job starts the worker thread
+            self.mod["submit_to_new_executor"](executor, 0.01).result()
+            # A later job of the core runs on the same worker
+            owner = executor.submit(guard.current_owner.get).result()
+            idents = executor.submit(threading.get_ident).result()
+        finally:
+            executor.shutdown()
+
+        self.assertIsNone(owner)
+        self.assertNotIn(idents, guard.limiter._threads)
+
+    def test_shared_threads_are_never_niced(self):
+        guard.settings.limits[OWNER] = 1
+        guard.limiter.reset()
+        guard.limiter.charge(OWNER, 5)
+        done = threading.Event()
+        release = threading.Event()
+
+        def job():
+            guard.limiter.thread_enter(OWNER)  # As an executor job does
+            done.set()
+            release.wait(5)
+
+        worker = threading.Thread(target=job)
+        worker.start()
+        try:
+            done.wait(5)
+            with mock.patch.object(guard.os, "setpriority") as setpriority:
+                guard.limiter._sample_threads()
+            setpriority.assert_not_called()
+        finally:
+            release.set()
+            worker.join()
+            guard.limiter._threads.pop(worker.ident, None)
+
+
+class DisabledGuardTest(unittest.TestCase):
+    def test_env_turns_guard_off(self):
+        code = (
+            "import asyncio, sys\n"
+            "from unittest import mock\n"
+            "with mock.patch('sys.argv', ['t']):\n"
+            "    import rotkern.main\n"
+            "from rotkern import guard\n"
+            "import threading\n"
+            "assert guard.DISABLED\n"
+            "guard.install()\n"
+            "assert threading.Thread.start.__name__ == 'start'\n"
+            "assert not getattr(threading.Thread.start, '_guard', False)\n"
+            "assert guard.limiter.rate('Any') is None\n"
+            "async def coro():\n"
+            "    pass\n"
+            "c = coro()\n"
+            "assert guard.metered(c, 'Any') is c\n"
+            "c.close()\n"
+            "assert guard.check('Any', 'subprocess') is True\n"
+            "print('ok')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            env={**os.environ, "ROTKERN_GUARD": "0"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ok", result.stdout)
 
 
 class PermissionTest(GuardTestCase):
