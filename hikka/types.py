@@ -33,7 +33,7 @@ from telethon.tl.types import (
     UserFull,
 )
 
-from . import version
+from . import guard, version
 from ._reference_finder import replace_all_refs
 from .inline.types import (
     BotInlineCall,
@@ -158,6 +158,11 @@ class Module:
         """
         if command not in self.allmodules.commands:
             raise ValueError(f"Command {command} not found")
+
+        if (owner := guard.owner_of(self)) and not guard.owner_of(
+            self.allmodules.commands[command]
+        ):
+            guard.check(owner, "invoke_core", command)
 
         if not message and not peer:
             raise ValueError("Either peer or message must be specified")
@@ -512,6 +517,7 @@ class Module:
         try:
             instance = importlib.util.module_from_spec(spec)
             sys.modules[module] = instance
+            guard.register_code(origin, module)
             spec.loader.exec_module(instance)
         except ImportError as e:
             logger.info(

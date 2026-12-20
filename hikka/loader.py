@@ -25,7 +25,7 @@ from uuid import uuid4
 
 from telethon.tl.tlobject import TLObject
 
-from . import security, utils, validators
+from . import guard, security, utils, validators
 from .database import Database
 from .inline.core import InlineManager
 from .translations import Strings, Translator
@@ -213,7 +213,10 @@ class InfiniteLoop:
                 break
 
             try:
-                await self.func(self.module_instance, *args, **kwargs)
+                await guard.metered(
+                    self.func(self.module_instance, *args, **kwargs),
+                    guard.owner_of(self.module_instance),
+                )
             except StopLoop:
                 break
             except Exception:
@@ -502,6 +505,10 @@ class Modules:
         self.db = db
         self.translator = translator
         self.secure_boot = False
+        guard.set_base_dir(BASE_DIR)
+        guard.load_settings(db.get(guard.DB_KEY, "settings", None))
+        guard.install()
+        guard.install_loop()
         asyncio.ensure_future(self._junk_collector())
         self.inline = InlineManager(self.client, self._db, self)
         self.client.hikka_inline = self.inline
@@ -669,7 +676,15 @@ class Modules:
 
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
-        spec.loader.exec_module(module)
+        # Code that runs while the module is imported is already its own
+        guard.register_code(spec.origin, module_name)
+        token = guard.current_owner.set(
+            None if guard.is_core_filename(spec.origin or "") else module_name
+        )
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            guard.current_owner.reset(token)
 
         if is_dragon:
             return module, DragonModule()
@@ -692,6 +707,8 @@ class Modules:
             ret = module.register(module_name)
             if not isinstance(ret, Module):
                 raise TypeError(f"Instance is not a Module, it is {type(ret)}")
+
+        guard.register_module(ret, spec.origin)
 
         await self.complete_registration(ret)
         ret.__origin__ = origin
@@ -1056,20 +1073,22 @@ class Modules:
         with contextlib.suppress(AttributeError):
             _hikka_client_id_logging_tag = copy.copy(self.client.tg_id)  # noqa: F841
 
+        owner = guard.owner_of(mod)
+
         if from_dlmod:
             try:
                 if len(inspect.signature(mod.on_dlmod).parameters) == 2:
-                    await mod.on_dlmod(self.client, self._db)
+                    await guard.metered(mod.on_dlmod(self.client, self._db), owner)
                 else:
-                    await mod.on_dlmod()
+                    await guard.metered(mod.on_dlmod(), owner)
             except Exception:
                 logger.info("Can't process `on_dlmod` hook", exc_info=True)
 
         try:
             if len(inspect.signature(mod.client_ready).parameters) == 2:
-                await mod.client_ready(self.client, self._db)
+                await guard.metered(mod.client_ready(self.client, self._db), owner)
             else:
-                await mod.client_ready()
+                await guard.metered(mod.client_ready(), owner)
         except SelfUnload as e:
             if no_self_unload:
                 raise e

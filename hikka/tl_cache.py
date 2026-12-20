@@ -28,6 +28,7 @@ from telethon.tl.types import (
 )
 from telethon.utils import is_list_like
 
+from . import guard
 from .types import (
     CacheRecordEntity,
     CacheRecordFullChannel,
@@ -609,6 +610,8 @@ class CustomTelegramClient(TelegramClient):
         new_request = []
 
         for item in request:
+            guard.check_tg_request(item)
+
             if item.CONSTRUCTOR_ID in self._forbidden_constructors and next(
                 (
                     frame_info.frame.f_locals["self"]

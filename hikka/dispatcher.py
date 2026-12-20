@@ -38,7 +38,7 @@ from telethon import events
 from telethon.errors import FloodWaitError, RPCError
 from telethon.tl.types import Message
 
-from . import main, security, utils
+from . import guard, main, security, utils
 from .database import Database
 from .loader import Modules
 from .tl_cache import CustomTelegramClient
@@ -529,7 +529,7 @@ class CommandDispatcher:
         for handler in self.raw_handlers:
             if isinstance(event, tuple(handler.updates)):
                 try:
-                    await handler(event)
+                    await guard.metered(handler(event), guard.owner_of(handler))
                 except Exception as e:
                     logger.exception("Error in raw handler %s: %s", handler.id, e)
 
@@ -748,6 +748,6 @@ class CommandDispatcher:
         # parsed via inspect.stack()
         _hikka_client_id_logging_tag = copy.copy(self.client.tg_id)  # noqa: F841
         try:
-            await func(message)
+            await guard.metered(func(message), guard.owner_of(func))
         except Exception as e:
             await exception_handler(e, message, *args)

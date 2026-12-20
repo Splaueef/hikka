@@ -22,7 +22,7 @@ from aiogram.types import (
 )
 from aiogram.types import Message as AiogramMessage
 
-from .. import utils
+from .. import guard, utils
 from .types import BotInlineCall, InlineCall, InlineQuery, InlineUnit
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ class Events(InlineUnit):
                 continue
 
             try:
-                await mod.aiogram_watcher(message)
+                await guard.metered(mod.aiogram_watcher(message), guard.owner_of(mod))
             except Exception:
                 logger.exception("Error on running aiogram watcher!")
 
@@ -64,8 +64,11 @@ class Events(InlineUnit):
             instance = InlineQuery(inline_query)
 
             try:
+                handler = self._allmodules.inline_handlers[cmd]
                 if not (
-                    result := await self._allmodules.inline_handlers[cmd](instance)
+                    result := await guard.metered(
+                        handler(instance), guard.owner_of(handler)
+                    )
                 ):
                     return
             except Exception:
@@ -233,12 +236,15 @@ class Events(InlineUnit):
         for func in self._allmodules.callback_handlers.values():
             if await self.check_inline_security(func=func, user=call.from_user.id):
                 try:
-                    await func(
-                        (
-                            BotInlineCall
-                            if getattr(getattr(call, "message", None), "chat", None)
-                            else InlineCall
-                        )(call, self, None)
+                    await guard.metered(
+                        func(
+                            (
+                                BotInlineCall
+                                if getattr(getattr(call, "message", None), "chat", None)
+                                else InlineCall
+                            )(call, self, None)
+                        ),
+                        guard.owner_of(func),
                     )
                 except Exception:
                     logger.exception("Error on running callback watcher!")
@@ -288,14 +294,19 @@ class Events(InlineUnit):
                         return
 
                     try:
-                        result = await button["callback"](
-                            (
-                                BotInlineCall
-                                if getattr(getattr(call, "message", None), "chat", None)
-                                else InlineCall
-                            )(call, self, unit_id),
-                            *button.get("args", []),
-                            **button.get("kwargs", {}),
+                        result = await guard.metered(
+                            button["callback"](
+                                (
+                                    BotInlineCall
+                                    if getattr(
+                                        getattr(call, "message", None), "chat", None
+                                    )
+                                    else InlineCall
+                                )(call, self, unit_id),
+                                *button.get("args", []),
+                                **button.get("kwargs", {}),
+                            ),
+                            guard.owner_of(button["callback"]),
                         )
                     except Exception:
                         logger.exception("Error on running callback watcher!")
@@ -339,14 +350,18 @@ class Events(InlineUnit):
                 await call.answer(self.translator.getkey("inline.button403"))
                 return
 
-            await self._custom_map[call.data]["handler"](
-                (
-                    BotInlineCall
-                    if getattr(getattr(call, "message", None), "chat", None)
-                    else InlineCall
-                )(call, self, self._custom_map[call.data].get("unit_id")),
-                *self._custom_map[call.data].get("args", []),
-                **self._custom_map[call.data].get("kwargs", {}),
+            handler = self._custom_map[call.data]["handler"]
+            await guard.metered(
+                handler(
+                    (
+                        BotInlineCall
+                        if getattr(getattr(call, "message", None), "chat", None)
+                        else InlineCall
+                    )(call, self, self._custom_map[call.data].get("unit_id")),
+                    *self._custom_map[call.data].get("args", []),
+                    **self._custom_map[call.data].get("kwargs", {}),
+                ),
+                guard.owner_of(handler),
             )
             return
 
@@ -383,11 +398,14 @@ class Events(InlineUnit):
                     query = query.split(maxsplit=1)[1] if len(query.split()) > 1 else ""
 
                     try:
-                        return await button["handler"](
-                            InlineCall(chosen_inline_query, self, unit_id),
-                            query,
-                            *button.get("args", []),
-                            **button.get("kwargs", {}),
+                        return await guard.metered(
+                            button["handler"](
+                                InlineCall(chosen_inline_query, self, unit_id),
+                                query,
+                                *button.get("args", []),
+                                **button.get("kwargs", {}),
+                            ),
+                            guard.owner_of(button["handler"]),
                         )
                     except Exception:
                         logger.exception(

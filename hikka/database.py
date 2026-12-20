@@ -26,7 +26,7 @@ import typing
 from telethon.errors.rpcerrorlist import ChannelsTooMuchError
 from telethon.tl.types import Message, User
 
-from . import main, utils
+from . import guard, main, utils
 from .pointers import (
     BaseSerializingMiddlewareDict,
     BaseSerializingMiddlewareList,
@@ -357,6 +357,7 @@ class Database(dict):
         default: typing.Optional[JSONSerializable] = None,
     ) -> JSONSerializable:
         """Get database key"""
+        guard.check_db(owner, False)
         try:
             return self[owner][key]
         except KeyError:
@@ -364,6 +365,7 @@ class Database(dict):
 
     def set(self, owner: str, key: str, value: JSONSerializable) -> bool:
         """Set database key"""
+        guard.check_db(owner, True)
         if not utils.is_serializable(owner):
             raise RuntimeError(
                 "Attempted to write object to "
