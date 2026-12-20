@@ -185,6 +185,10 @@ class InlineManager(
                 await self._dp.start_polling(
                     self.bot,
                     close_bot_session=False,
+                    # aiogram would take over SIGTERM and SIGINT to stop only the
+                    # bot's polling, so the whole userbot ignored `systemctl stop`
+                    # until it was killed, losing unsaved changes
+                    handle_signals=False,
                 )
             except TelegramConflictError:
                 asyncio.create_task(revoke())

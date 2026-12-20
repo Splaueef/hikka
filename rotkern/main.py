@@ -28,6 +28,7 @@ import argparse
 import asyncio
 import collections
 import contextlib
+import signal
 import importlib
 import json
 import logging
@@ -385,7 +386,12 @@ class Rotkern:
             BASE_DIR = self.arguments.data_root
             BASE_PATH = Path(BASE_DIR)
             CONFIG_PATH = BASE_PATH / "config.json"
-        self.loop = asyncio.get_event_loop()
+        try:
+            self.loop = asyncio.get_event_loop()
+        except RuntimeError:
+            # uvloop's policy on Python 3.12+ doesn't create a loop on demand
+            self.loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(self.loop)
 
         self.clients = SuperList()
         self.ready = asyncio.Event()
@@ -928,6 +934,8 @@ class Rotkern:
         ) and not await self._initial_setup():
             return
 
+        self._handle_stop_signal()
+
         self.loop.set_exception_handler(
             lambda _, x: logging.error(
                 "Exception on event loop! %s",
@@ -937,6 +945,17 @@ class Rotkern:
         )
 
         await asyncio.gather(*[self.amain_wrapper(client) for client in self.clients])
+
+    def _handle_stop_signal(self):
+        """Exit on SIGTERM through SystemExit, so atexit handlers save the state"""
+
+        def stop():
+            logging.warning("Got SIGTERM, shutting down")
+            raise SystemExit(0)
+
+        # A restart sets its own SIGTERM handler later, which replaces this one
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+            self.loop.add_signal_handler(signal.SIGTERM, stop)
 
     def main(self):
         """Main entrypoint"""
